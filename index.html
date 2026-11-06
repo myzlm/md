@@ -507,6 +507,83 @@
             font-size: 0.9em;
         }
 
+        /* ===== 扩展 Markdown 样式 ===== */
+        .preview-content mark {
+            background: rgba(250, 219, 95, 0.45);
+            color: inherit;
+            padding: 0.1em 0.3em;
+            border-radius: 4px;
+        }
+
+        .preview-content sup.footnote-ref a {
+            color: var(--ink-red);
+            text-decoration: none;
+            font-size: 0.75em;
+            padding: 0 2px;
+        }
+
+        .preview-content .footnotes {
+            margin-top: 2em;
+            padding-top: 1em;
+            border-top: 1px dashed var(--border-color);
+            font-size: 0.9em;
+            color: var(--text-secondary);
+        }
+
+        .preview-content .footnotes li {
+            margin: 0.4em 0;
+        }
+
+        .preview-content .callout {
+            margin: 1em 0;
+            padding: 0.8em 1.2em;
+            border-radius: 0 10px 10px 0;
+            border-left: 4px solid var(--border-color);
+            background: var(--hover-bg);
+        }
+
+        .preview-content .callout .callout-title {
+            font-weight: 700;
+            margin-bottom: 0.3em;
+        }
+
+        .preview-content .callout .callout-body p {
+            margin: 0.4em 0;
+        }
+
+        .preview-content .callout-note { border-left-color: #4a90d9; background: rgba(74, 144, 217, 0.08); }
+        .preview-content .callout-note .callout-title { color: #4a90d9; }
+        .preview-content .callout-tip { border-left-color: #2ea36c; background: rgba(46, 163, 108, 0.08); }
+        .preview-content .callout-tip .callout-title { color: #2ea36c; }
+        .preview-content .callout-important { border-left-color: #8e5bd9; background: rgba(142, 91, 217, 0.08); }
+        .preview-content .callout-important .callout-title { color: #8e5bd9; }
+        .preview-content .callout-warning { border-left-color: #d98a2b; background: rgba(217, 138, 43, 0.08); }
+        .preview-content .callout-warning .callout-title { color: #d98a2b; }
+        .preview-content .callout-caution { border-left-color: #c0392b; background: rgba(192, 57, 43, 0.08); }
+        .preview-content .callout-caution .callout-title { color: #c0392b; }
+
+        .preview-content .md-toc {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 14px;
+            padding: 14px 22px;
+            margin: 1.2em 0;
+            box-shadow: var(--card-shadow);
+        }
+
+        .preview-content .md-toc ul {
+            margin: 0.2em 0;
+            padding-left: 1.4em;
+        }
+
+        .preview-content .md-toc-title {
+            font-weight: 700;
+            margin-bottom: 0.4em;
+            color: var(--ink-red);
+            font-family: 'Ma Shan Zheng', cursive;
+            letter-spacing: 1px;
+        }
+
         /* ===== 阅读模式覆盖层 ===== */
         #annotationLayer {
             position: absolute;
@@ -1429,6 +1506,7 @@
                         <input type="color" id="rmColor" value="#e74c3c" />
                         <input type="range" id="rmSize" min="1" max="10" value="2" />
                         <span class="rm-label">粗细</span>
+                        <span class="rm-label">· 批注随滚动跟随</span>
                         <button id="rmExit">退出</button>
                     </div>
                 </div>
@@ -1463,6 +1541,13 @@
                         <div class="title">📊 表格</div>
                         <span class="example">| 列1 | 列2 |</span><br />
                         <span class="example">|-----|-----|</span>
+                    </div>
+                    <div class="ref-card">
+                        <div class="title">🧩 扩展语法</div>
+                        <span class="example">&gt; [!NOTE] 提示块</span><br />
+                        <span class="example">==高亮==  ^上标^  ~下标~</span><br />
+                        <span class="example">[^1] 脚注 · [TOC] 目录</span>
+                        <div class="desc">支持 GitHub 风格提示块、脚注、高亮与上下标。</div>
                     </div>
                 </div>
                 <p style="margin-top:18px; font-size:13px; color:var(--text-muted); text-align:center; font-family:'Ma Shan Zheng',cursive; letter-spacing:1px;">
@@ -1802,6 +1887,7 @@
             // ---- 阅读模式状态 ----
             let isReadMode = false;
             let annotations = [];
+            let annW = 0, annH = 0; // 画布逻辑尺寸（阅读模式下覆盖全部内容高度）
             let currentTool = 'pen';
             let currentColor = '#e74c3c';
             let currentSize = 2;
@@ -1941,11 +2027,122 @@
                     return `<pre><code>${escaped}</code></pre>`;
                 }
             };
-            marked.use({ renderer });
+            // ---- 扩展语法：GitHub 风格提示块 ----
+            const CALLOUTS = {
+                NOTE: { icon: 'ℹ️', cls: 'note' },
+                TIP: { icon: '💡', cls: 'tip' },
+                IMPORTANT: { icon: '❗', cls: 'important' },
+                WARNING: { icon: '⚠️', cls: 'warning' },
+                CAUTION: { icon: '🚫', cls: 'caution' }
+            };
+            renderer.blockquote = function(quote) {
+                const m = /^\s*<p>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*([\s\S]*?)<\/p>/.exec(quote);
+                if (m) {
+                    const meta = CALLOUTS[m[1]];
+                    return `<div class="callout callout-${meta.cls}"><div class="callout-title">${meta.icon} ${m[1]}</div><div class="callout-body">${m[2]}</div></div>`;
+                }
+                return `<blockquote>\n${quote}\n</blockquote>\n`;
+            };
+
+            // ---- 扩展语法：高亮 / 上下标 / 脚注引用 ----
+            let footnoteMap = {};
+            marked.use({
+                renderer,
+                extensions: [
+                    {
+                        name: 'mark', level: 'inline',
+                        start(src) { const i = src.indexOf('=='); return i === -1 ? undefined : i; },
+                        tokenizer(src) {
+                            // 排除数学公式中的 == （如 $a==b$）
+                            const m = /^==(?![=\s])([^$\n]+?)(?<!=)==/.exec(src);
+                            if (m) return { type: 'mark', raw: m[0], text: m[1] };
+                        },
+                        renderer(t) { return '<mark>' + escapeHtml(t.text) + '</mark>'; }
+                    },
+                    {
+                        name: 'sup', level: 'inline',
+                        start(src) { const i = src.indexOf('^'); return i === -1 ? undefined : i; },
+                        tokenizer(src) {
+                            // 排除 KaTeX 上标（如 mc^2），内容中禁止 $ 且长度受限
+                            const m = /^\^(?![\s^])([^$\s^]{1,30}?)\^/.exec(src);
+                            if (m) return { type: 'sup', raw: m[0], text: m[1] };
+                        },
+                        renderer(t) { return '<sup>' + escapeHtml(t.text) + '</sup>'; }
+                    },
+                    {
+                        name: 'sub', level: 'inline',
+                        start(src) { const i = src.indexOf('~'); return i === -1 ? undefined : i; },
+                        tokenizer(src) {
+                            // 排除数学公式与删除线 ~~
+                            const m = /^~(?![~\s])([^$\s~]{1,30}?)~/.exec(src);
+                            if (m) return { type: 'sub', raw: m[0], text: m[1] };
+                        },
+                        renderer(t) { return '<sub>' + escapeHtml(t.text) + '</sub>'; }
+                    },
+                    {
+                        name: 'footnoteRef', level: 'inline',
+                        start(src) { const i = src.indexOf('[^'); return i === -1 ? undefined : i; },
+                        tokenizer(src) {
+                            const m = /^\[\^([^\]\s]+)\]/.exec(src);
+                            if (m) return { type: 'footnoteRef', raw: m[0], label: m[1] };
+                        },
+                        renderer(t) {
+                            const n = footnoteMap[t.label];
+                            if (!n) return escapeHtml(t.raw);
+                            return `<sup class="footnote-ref"><a href="#fn-${n}">${n}</a></sup>`;
+                        }
+                    }
+                ]
+            });
+
+            // ---- 预处理：[TOC] 目录 ----
+            function processTOC(text) {
+                if (!/\[(?:TOC|toc)\]|\[\[toc\]\]/.test(text)) return text;
+                const lines = text.split('\n');
+                let inFence = false;
+                const headings = [];
+                for (const line of lines) {
+                    if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; continue; }
+                    if (inFence) continue;
+                    const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+                    if (m) headings.push({ level: m[1].length, text: m[2].replace(/[*_`~]/g, '') });
+                }
+                if (!headings.length) return text;
+                let out = '';
+                let stack = [];
+                headings.forEach(h => {
+                    while (stack.length && stack[stack.length - 1] > h.level) { out += '</li></ul>'; stack.pop(); }
+                    if (stack.length && stack[stack.length - 1] === h.level) out += '</li>';
+                    if (!stack.length || stack[stack.length - 1] < h.level) { out += '<ul>'; stack.push(h.level); }
+                    out += '<li>' + escapeHtml(h.text);
+                });
+                while (stack.length) { out += '</li></ul>'; stack.pop(); }
+                const tocHtml = '<div class="md-toc"><div class="md-toc-title">📑 目录</div>' + out + '</div>';
+                return text.replace(/\[TOC\]|\[\[toc\]\]/i, tocHtml);
+            }
+
+            // ---- 预处理：脚注定义收集 ----
+            function processFootnotes(text) {
+                const defRe = /^\[\^([^\]\s]+)\]:\s*(.+)$/gm;
+                const defs = {};
+                let m;
+                while ((m = defRe.exec(text)) !== null) defs[m[1]] = m[2];
+                const labels = Object.keys(defs);
+                if (!labels.length) { footnoteMap = {}; return text; }
+                footnoteMap = {};
+                labels.forEach((label, i) => { footnoteMap[label] = i + 1; });
+                const body = text.replace(/^\[\^([^\]\s]+)\]:\s*(.+)$/gm, '');
+                const items = labels.map(label =>
+                    `<li id="fn-${footnoteMap[label]}">${marked.parseInline(defs[label])}</li>`
+                ).join('');
+                return body + '\n\n<div class="footnotes"><div class="md-toc-title">📜 脚注</div><ol>' + items + '</ol></div>\n';
+            }
 
             // ---- 安全 Markdown 渲染（统一入口） ----
             function safeRenderMarkdown(text) {
                 if (typeof text !== 'string' || !text) return '';
+                text = processTOC(text);
+                text = processFootnotes(text);
                 let html;
                 try {
                     html = marked.parse(text);
@@ -2046,7 +2243,8 @@
                 renderEnhancedContent(preview);
 
                 if (isReadMode) {
-                    redrawAnnotations();
+                    // 内容高度可能变化，重新适配画布（含批注重绘）
+                    resizeCanvas();
                 }
             }
 
@@ -2121,7 +2319,22 @@
 
         ---
 
-        ✨ 在左侧编辑，右侧实时预览。点击「阅读模式」可进行批注。
+        ## 7. 扩展语法
+
+        > [!NOTE]
+        > GitHub 风格提示块，支持 NOTE / TIP / IMPORTANT / WARNING / CAUTION。
+
+        ==高亮文本==、^上标^、~下标~、脚注引用[^1]。
+
+        下一行会自动生成全文目录：
+
+        [TOC]
+
+        [^1]: 这是一条脚注，定义在文末自动汇总。
+
+        ---
+
+        ✨ 在左侧编辑，右侧实时预览。点击「阅读模式」可进行批注，滚动时批注跟随内容移动。
         `;
             }
 
@@ -2159,12 +2372,15 @@
 
             function resizeCanvas() {
                 if (!ctx) return;
-                const rect = previewPanel.getBoundingClientRect();
                 const dpr = window.devicePixelRatio || 1;
-                annotationCanvas.width = rect.width * dpr;
-                annotationCanvas.height = rect.height * dpr;
-                annotationCanvas.style.width = rect.width + 'px';
-                annotationCanvas.style.height = rect.height + 'px';
+                // 画布覆盖整个可滚动内容高度，滚动时批注跟随内容移动
+                annW = previewPanel.clientWidth;
+                annH = Math.max(previewPanel.scrollHeight, previewPanel.clientHeight);
+                annotationCanvas.width = annW * dpr;
+                annotationCanvas.height = annH * dpr;
+                annotationCanvas.style.width = annW + 'px';
+                annotationCanvas.style.height = annH + 'px';
+                annotationLayer.style.height = annH + 'px';
                 // 用 setTransform 重置变换矩阵，避免多次 resize 后 scale 累积（dpr²）导致笔迹错位
                 ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
                 redrawAnnotations();
@@ -2172,8 +2388,9 @@
 
             function redrawAnnotations() {
                 if (!ctx) return;
-                const rect = previewPanel.getBoundingClientRect();
-                ctx.clearRect(0, 0, rect.width, rect.height);
+                const w = annW || previewPanel.clientWidth;
+                const h = annH || previewPanel.clientHeight;
+                ctx.clearRect(0, 0, w, h);
                 annotations.forEach((ann, index) => {
                     if (ann.type === 'path') {
                         ctx.beginPath();
@@ -2369,9 +2586,10 @@
                 if (!ctx) {
                     ctx = annotationCanvas.getContext('2d');
                 }
+                // 保持预览可滚动，画布覆盖全部内容高度，批注随滚动跟随
+                previewPanel.style.overflow = 'auto';
                 resizeCanvas();
                 document.querySelector('.rm-tool[data-tool="pen"]')?.click();
-                previewPanel.style.overflow = 'hidden';
             }
 
             function exitReadMode() {
