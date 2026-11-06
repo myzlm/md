@@ -10,9 +10,9 @@
     <script src="https://cdn.jsdelivr.net/npm/dompurify@3.0.8/dist/purify.min.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" id="hljs-style" />
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-    <link rel="stylesheet" href="https://cdn.bootcdn.net/ajax/libs/KaTeX/0.16.9/katex.min.css" />
-    <script src="https://cdn.bootcdn.net/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
-    <script src="https://cdn.bootcdn.net/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" />
+    <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/mermaid@10.6.1/dist/mermaid.min.js"></script>
 
     <!-- 墨韵字体 -->
@@ -1791,6 +1791,7 @@
             let currentUser = null;
             let allUsers = [];
             let editingClipboardItemId = null;
+            let clipboardCache = []; // 缓存最近一次加载的墨宝列表，避免每次预览/载入都全量拉取
 
             // 书库状态
             let currentBooks = [];
@@ -1855,13 +1856,13 @@
                     headers['Content-Type'] = 'application/json';
                 }
 
+                // options 展开放前面，关键项（method/headers/credentials）在后面确保不被覆盖
                 const config = {
+                    ...options,
                     credentials: 'include',
                     method,
-                    headers,
-                    ...options
+                    headers
                 };
-                config.headers = headers;
 
                 if (config.body && typeof config.body === 'object') {
                     config.body = JSON.stringify(config.body);
@@ -1959,10 +1960,68 @@
 
             // ---- 统计 ----
             function getStats(text) {
-                const chars = text.length;
-                const words = text.trim() ? text.trim().split(/\s+/).length : 0;
-                const lines = text.split('\n').length;
-                return { chars, words, lines };
+                // 英文按单词计，CJK 字符逐个计入词数
+                const cjk = (text.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) || []).length;
+                const latinWords = text.replace(/[\u4e00-\u9fff\u3400-\u4dbf]/g, ' ').trim() ?
+                    text.replace(/[\u4e00-\u9fff\u3400-\u4dbf]/g, ' ').trim().split(/\s+/).filter(w => w).length : 0;
+                return {
+                    chars: text.length,
+                    words: cjk + latinWords,
+                    lines: text.split('\n').length
+                };
+            }
+
+            // ---- 共享下拉框填充（剪贴板/编辑/书库三处复用） ----
+            function populateSharedSelect(sel, emptyText) {
+                sel.innerHTML = '';
+                const me = currentUser ? currentUser.username : null;
+                const others = allUsers.filter(u => u !== me);
+                if (others.length === 0) {
+                    const opt = document.createElement('option');
+                    opt.value = '';
+                    opt.textContent = emptyText;
+                    opt.disabled = true;
+                    sel.appendChild(opt);
+                } else {
+                    others.forEach(u => {
+                        const opt = document.createElement('option');
+                        opt.value = u;
+                        opt.textContent = u;
+                        sel.appendChild(opt);
+                    });
+                }
+            }
+
+            function populateAllSharedSelects() {
+                populateSharedSelect(clipboardSharedWith, '（暂无其他用户）');
+                populateSharedSelect(editSharedWith, '（暂无）');
+                populateSharedSelect(bookSharedWith, '（暂无）');
+            }
+
+            // ---- 对渲染容器追加 KaTeX 公式与 Mermaid 图表（三处复用） ----
+            function renderEnhancedContent(container) {
+                try {
+                    if (typeof renderMathInElement === 'function' && typeof window.katex !== 'undefined') {
+                        renderMathInElement(container, {
+                            delimiters: [
+                                { left: '$$', right: '$$', display: true },
+                                { left: '$', right: '$', display: false },
+                                { left: '\\(', right: '\\)', display: false },
+                                { left: '\\[', right: '\\]', display: true }
+                            ],
+                            throwOnError: false,
+                            errorCallback: function(msg) { console.warn('KaTeX 公式错误:', msg); }
+                        });
+                    }
+                } catch (err) { console.warn('KaTeX 渲染异常:', err); }
+                try {
+                    const mermaidNodes = container.querySelectorAll('.mermaid');
+                    if (mermaidNodes.length > 0) {
+                        mermaid.run({ nodes: mermaidNodes, suppressErrors: true }).catch(err => {
+                            console.warn('Mermaid 渲染错误:', err);
+                        });
+                    }
+                } catch (err) { console.warn('Mermaid 渲染异常:', err); }
             }
 
             // ---- 核心渲染 ----
@@ -1984,46 +2043,7 @@
                 }
 
                 preview.innerHTML = safeRenderMarkdown(raw);
-
-                try {
-                    if (typeof renderMathInElement === 'function' && typeof window.katex !== 'undefined') {
-                        renderMathInElement(preview, {
-                            delimiters: [
-                                { left: '$$', right: '$$', display: true },
-                                { left: '$', right: '$', display: false },
-                                { left: '\\(', right: '\\)', display: false },
-                                { left: '\\[', right: '\\]', display: true }
-                            ],
-                            throwOnError: false,
-                            errorCallback: function(msg, err) {
-                                console.warn('KaTeX 公式错误:', msg, err);
-                                return `<span class="katex-error">公式渲染错误</span>`;
-                            }
-                        });
-                    }
-                } catch (err) {
-                    console.error('KaTeX 渲染异常:', err);
-                }
-
-                try {
-                    const mermaidNodes = preview.querySelectorAll('.mermaid');
-                    if (mermaidNodes.length > 0) {
-                        mermaid.run({
-                            nodes: mermaidNodes,
-                            suppressErrors: true
-                        }).catch(err => {
-                            console.warn('Mermaid 渲染错误:', err);
-                            mermaidNodes.forEach(node => {
-                                if (!node.querySelector('.mermaid-error')) {
-                                    node.innerHTML =
-                                        `<div class="mermaid-error" style="color:#c0392b;">⚠️ 图表渲染失败</div>`;
-                                }
-                            });
-                        });
-                    }
-                } catch (err) {
-                    console.warn('Mermaid 渲染异常:', err);
-                }
+                renderEnhancedContent(preview);
 
                 if (isReadMode) {
                     redrawAnnotations();
@@ -2123,9 +2143,12 @@
                 const lines = content.split('\n');
                 const firstLine = lines.find(line => line.trim().length > 0);
                 if (firstLine) {
-                    const trimmed = firstLine.trim();
-                    if (trimmed.length <= 20) return trimmed;
-                    return trimmed.substring(0, 20) + '…';
+                    // 去掉行首 Markdown 标记（#、-、> 等）再截取
+                    const trimmed = firstLine.trim().replace(/^#{1,6}\s+|^[-*+]\s+|^>\s*/, '');
+                    if (trimmed) {
+                        if (trimmed.length <= 20) return trimmed;
+                        return trimmed.substring(0, 20) + '…';
+                    }
                 }
                 return content.substring(0, 20) + (content.length > 20 ? '…' : '');
             }
@@ -2142,14 +2165,15 @@
                 annotationCanvas.height = rect.height * dpr;
                 annotationCanvas.style.width = rect.width + 'px';
                 annotationCanvas.style.height = rect.height + 'px';
-                ctx.scale(dpr, dpr);
+                // 用 setTransform 重置变换矩阵，避免多次 resize 后 scale 累积（dpr²）导致笔迹错位
+                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
                 redrawAnnotations();
             }
 
             function redrawAnnotations() {
                 if (!ctx) return;
                 const rect = previewPanel.getBoundingClientRect();
-                ctx.clearRect(0, 0, annotationCanvas.width, annotationCanvas.height);
+                ctx.clearRect(0, 0, rect.width, rect.height);
                 annotations.forEach((ann, index) => {
                     if (ann.type === 'path') {
                         ctx.beginPath();
@@ -2416,7 +2440,7 @@
 
             async function checkLoginStatus() {
                 try {
-                    const data = await apiCall('/api/me', {}, true);
+                    const data = await apiCall('/api/me');
                     if (data && data.username) {
                         currentUser = data;
                         csrfToken = data.csrfToken || '';
@@ -2434,16 +2458,13 @@
                         const users = await apiCall('/api/users/list');
                         if (Array.isArray(users)) {
                             allUsers = users;
-                            populateSharedWithSelect();
-                            populateEditSharedWithSelect();
-                            populateBookSharedWithSelect();
+                            populateAllSharedSelects();
                         }
                     } catch (_) { /* 忽略 */ }
                 }
             }
 
-            function updateUI() {
-                if (isLoggedIn()) {
+            function updateUI() {                if (isLoggedIn()) {
                     greetingText.textContent = `🖋️ ${currentUser.username} · ${currentUser.role}`;
                     loginBtn.style.display = 'none';
                     logoutBtn.style.display = 'inline-block';
@@ -2471,6 +2492,7 @@
                         method: 'POST',
                         body: { username: u, password: p }
                     });
+                    if (!data || !data.username) throw new Error('服务端响应异常，请稍后重试');
                     currentUser = data;
                     csrfToken = data.csrfToken || '';
                     loginModal.classList.remove('active');
@@ -2482,9 +2504,7 @@
                         const users = await apiCall('/api/users/list');
                         if (Array.isArray(users)) {
                             allUsers = users;
-                            populateSharedWithSelect();
-                            populateEditSharedWithSelect();
-                            populateBookSharedWithSelect();
+                            populateAllSharedSelects();
                         }
                     } catch (_) { /* 忽略 */ }
                 } catch (err) {
@@ -2526,66 +2546,6 @@
             // ===== 剪贴板功能 =====
             // ==========================================================
 
-            function populateSharedWithSelect() {
-                const sel = clipboardSharedWith;
-                sel.innerHTML = '';
-                const others = allUsers.filter(u => u !== (currentUser ? currentUser.username : null));
-                if (others.length === 0) {
-                    const opt = document.createElement('option');
-                    opt.value = '';
-                    opt.textContent = '（暂无其他用户）';
-                    opt.disabled = true;
-                    sel.appendChild(opt);
-                } else {
-                    others.forEach(u => {
-                        const opt = document.createElement('option');
-                        opt.value = u;
-                        opt.textContent = u;
-                        sel.appendChild(opt);
-                    });
-                }
-            }
-
-            function populateEditSharedWithSelect() {
-                const sel = editSharedWith;
-                sel.innerHTML = '';
-                const others = allUsers.filter(u => u !== (currentUser ? currentUser.username : null));
-                if (others.length === 0) {
-                    const opt = document.createElement('option');
-                    opt.value = '';
-                    opt.textContent = '（暂无）';
-                    opt.disabled = true;
-                    sel.appendChild(opt);
-                } else {
-                    others.forEach(u => {
-                        const opt = document.createElement('option');
-                        opt.value = u;
-                        opt.textContent = u;
-                        sel.appendChild(opt);
-                    });
-                }
-            }
-
-            function populateBookSharedWithSelect() {
-                const sel = bookSharedWith;
-                sel.innerHTML = '';
-                const others = allUsers.filter(u => u !== (currentUser ? currentUser.username : null));
-                if (others.length === 0) {
-                    const opt = document.createElement('option');
-                    opt.value = '';
-                    opt.textContent = '（暂无）';
-                    opt.disabled = true;
-                    sel.appendChild(opt);
-                } else {
-                    others.forEach(u => {
-                        const opt = document.createElement('option');
-                        opt.value = u;
-                        opt.textContent = u;
-                        sel.appendChild(opt);
-                    });
-                }
-            }
-
             clipboardVisibility.addEventListener('change', function() {
                 if (this.value === 'shared') {
                     clipboardSharedWith.style.display = 'block';
@@ -2607,6 +2567,7 @@
                         allClipboardList.innerHTML = `<p style="color:var(--text-muted);">暂无数据</p>`;
                         return;
                     }
+                    clipboardCache = data;
 
                     const role = getRole();
                     let quota = 0;
@@ -2655,18 +2616,18 @@
                     const contentPreview = escapeHtml(item.content);
 
                     let actionsHtml = `
-                        <button class="btn-load" data-id="${item.id}">📂 载入</button>
-                        <button class="btn-preview" data-id="${item.id}">👁️ 预览</button>
+                        <button class="btn-load" data-id="${escapeHtml(item.id)}">📂 载入</button>
+                        <button class="btn-preview" data-id="${escapeHtml(item.id)}">👁️ 预览</button>
                     `;
                     if (isOwnerList) {
                         actionsHtml += `
-                            <button class="btn-edit-status" data-id="${item.id}">✏️ 编辑</button>
-                            <button class="btn-del" data-id="${item.id}">🗑️ 删除</button>
+                            <button class="btn-edit-status" data-id="${escapeHtml(item.id)}">✏️ 编辑</button>
+                            <button class="btn-del" data-id="${escapeHtml(item.id)}">🗑️ 删除</button>
                         `;
                     }
 
                     html += `
-                        <div class="clipboard-item" data-id="${item.id}">
+                        <div class="clipboard-item" data-id="${escapeHtml(item.id)}">
                             <div class="item-title">${escapeHtml(title)}</div>
                             <div class="content-preview">${contentPreview}</div>
                             <div class="meta">
@@ -2745,8 +2706,7 @@
 
             async function loadClipboardToEditor(id) {
                 try {
-                    const data = await apiCall('/api/clipboards');
-                    const item = data.find(cb => cb.id === id);
+                    const item = clipboardCache.find(cb => cb.id === id);
                     if (!item) { showToast('条目不存在', 'error'); return; }
                     editor.value = item.content;
                     render();
@@ -2759,30 +2719,10 @@
 
             async function previewClipboard(id) {
                 try {
-                    const data = await apiCall('/api/clipboards');
-                    const item = data.find(cb => cb.id === id);
+                    const item = clipboardCache.find(cb => cb.id === id);
                     if (!item) { showToast('条目不存在', 'error'); return; }
                     readPreviewContent.innerHTML = safeRenderMarkdown(item.content);
-                    try {
-                        if (typeof renderMathInElement === 'function' && typeof window.katex !== 'undefined') {
-                            renderMathInElement(readPreviewContent, {
-                                delimiters: [
-                                    { left: '$$', right: '$$', display: true },
-                                    { left: '$', right: '$', display: false },
-                                    { left: '\\(', right: '\\)', display: false },
-                                    { left: '\\[', right: '\\]', display: true }
-                                ],
-                                throwOnError: false,
-                                errorCallback: function(msg) { return `<span class="katex-error">公式错误</span>`; }
-                            });
-                        }
-                    } catch (err) { console.warn('阅读模式 KaTeX 错误:', err); }
-                    try {
-                        const mermaidNodes = readPreviewContent.querySelectorAll('.mermaid');
-                        if (mermaidNodes.length > 0) {
-                            mermaid.run({ nodes: mermaidNodes, suppressErrors: true }).catch(() => {});
-                        }
-                    } catch (err) { console.warn('阅读模式 Mermaid 错误:', err); }
+                    renderEnhancedContent(readPreviewContent);
                     readModal.classList.add('active');
                 } catch (err) {
                     showToast('预览失败: ' + err.message, 'error');
@@ -2792,14 +2732,13 @@
             async function openEditClipboardModal(id) {
                 if (!isLoggedIn()) return;
                 try {
-                    const data = await apiCall('/api/clipboards');
-                    const item = data.find(cb => cb.id === id);
+                    const item = clipboardCache.find(cb => cb.id === id);
                     if (!item) { showToast('条目不存在', 'error'); return; }
                     editingClipboardItemId = id;
                     editTitle.value = item.title || generateTitle(item.content);
                     editContent.value = item.content;
                     editVisibility.value = item.visibility || 'private';
-                    populateEditSharedWithSelect();
+                    populateSharedSelect(editSharedWith, '（暂无）');
                     if (item.sharedWith && Array.isArray(item.sharedWith)) {
                         Array.from(editSharedWith.options).forEach(opt => {
                             if (item.sharedWith.includes(opt.value)) opt.selected = true;
@@ -2937,7 +2876,7 @@
                     const chaptersCount = book.chapters ? book.chapters.length : 0;
 
                     html += `
-                        <div class="clipboard-item book-card" data-id="${book.id}">
+                        <div class="clipboard-item book-card" data-id="${escapeHtml(book.id)}">
                             <div class="book-name">${escapeHtml(book.name)}</div>
                             <div class="book-desc">${escapeHtml(book.description || '')}</div>
                             <div class="meta">
@@ -2948,10 +2887,10 @@
                                 <span>${new Date(book.createdAt).toLocaleString()}</span>
                             </div>
                             <div class="actions">
-                                <button class="btn-load book-enter" data-id="${book.id}">📂 进入</button>
+                                <button class="btn-load book-enter" data-id="${escapeHtml(book.id)}">📂 进入</button>
                                 ${canEdit ? `
-                                    <button class="btn-edit-status book-edit" data-id="${book.id}">✏️ 编辑</button>
-                                    <button class="btn-del book-delete" data-id="${book.id}">🗑️ 删除</button>
+                                    <button class="btn-edit-status book-edit" data-id="${escapeHtml(book.id)}">✏️ 编辑</button>
+                                    <button class="btn-del book-delete" data-id="${escapeHtml(book.id)}">🗑️ 删除</button>
                                 ` : ''}
                             </div>
                         </div>
@@ -3008,19 +2947,19 @@
                     const isFirst = index === 0;
                     const isLast = index === chapters.length - 1;
                     html += `
-                        <div class="clipboard-item chapter-item" data-id="${ch.id}" data-index="${index}">
+                        <div class="clipboard-item chapter-item" data-id="${escapeHtml(ch.id)}" data-index="${index}">
                             <div class="chapter-title">${escapeHtml(ch.title)}</div>
                             <div class="meta">
                                 <span>${new Date(ch.createdAt).toLocaleString()}</span>
                             </div>
                             <div class="actions">
-                                <button class="btn-load chapter-load" data-id="${ch.id}">📂 载入</button>
-                                <button class="btn-preview chapter-preview" data-id="${ch.id}">👁️ 预览</button>
+                                <button class="btn-load chapter-load" data-id="${escapeHtml(ch.id)}">📂 载入</button>
+                                <button class="btn-preview chapter-preview" data-id="${escapeHtml(ch.id)}">👁️ 预览</button>
                                 ${canEdit ? `
-                                    <button class="btn-edit-status chapter-edit" data-id="${ch.id}">✏️ 编辑</button>
-                                    <button class="btn-del chapter-delete" data-id="${ch.id}">🗑️ 删除</button>
-                                    ${!isFirst ? `<button class="btn-move-up" data-id="${ch.id}">⬆️ 上移</button>` : ''}
-                                    ${!isLast ? `<button class="btn-move-down" data-id="${ch.id}">⬇️ 下移</button>` : ''}
+                                    <button class="btn-edit-status chapter-edit" data-id="${escapeHtml(ch.id)}">✏️ 编辑</button>
+                                    <button class="btn-del chapter-delete" data-id="${escapeHtml(ch.id)}">🗑️ 删除</button>
+                                    ${!isFirst ? `<button class="btn-move-up" data-id="${escapeHtml(ch.id)}">⬆️ 上移</button>` : ''}
+                                    ${!isLast ? `<button class="btn-move-down" data-id="${escapeHtml(ch.id)}">⬇️ 下移</button>` : ''}
                                 ` : ''}
                             </div>
                         </div>
@@ -3217,26 +3156,7 @@
                 try {
                     const data = await apiCall(`/api/books/${encodeURIComponent(bookId)}/chapters/${encodeURIComponent(chapterId)}`);
                     readPreviewContent.innerHTML = safeRenderMarkdown(data.content || '');
-                    try {
-                        if (typeof renderMathInElement === 'function' && typeof window.katex !== 'undefined') {
-                            renderMathInElement(readPreviewContent, {
-                                delimiters: [
-                                    { left: '$$', right: '$$', display: true },
-                                    { left: '$', right: '$', display: false },
-                                    { left: '\\(', right: '\\)', display: false },
-                                    { left: '\\[', right: '\\]', display: true }
-                                ],
-                                throwOnError: false,
-                                errorCallback: function(msg) { return `<span class="katex-error">公式错误</span>`; }
-                            });
-                        }
-                    } catch (err) { console.warn('预览 KaTeX 错误:', err); }
-                    try {
-                        const mermaidNodes = readPreviewContent.querySelectorAll('.mermaid');
-                        if (mermaidNodes.length > 0) {
-                            mermaid.run({ nodes: mermaidNodes, suppressErrors: true }).catch(() => {});
-                        }
-                    } catch (err) { console.warn('预览 Mermaid 错误:', err); }
+                    renderEnhancedContent(readPreviewContent);
                     readModal.classList.add('active');
                 } catch (err) {
                     showToast('预览失败: ' + err.message, 'error');
@@ -3327,7 +3247,7 @@
                     bookNameInput.value = book.name;
                     bookDescInput.value = book.description || '';
                     bookVisibilityInput.value = book.visibility || 'private';
-                    populateBookSharedWithSelect();
+                    populateSharedSelect(bookSharedWith, '（暂无）');
                     if (book.sharedWith && Array.isArray(book.sharedWith)) {
                         Array.from(bookSharedWith.options).forEach(opt => {
                             if (book.sharedWith.includes(opt.value)) opt.selected = true;
@@ -3341,7 +3261,7 @@
                     bookDescInput.value = '';
                     bookVisibilityInput.value = 'private';
                     bookSharedGroup.style.display = 'none';
-                    populateBookSharedWithSelect();
+                    populateSharedSelect(bookSharedWith, '（暂无）');
                     delete saveBookBtn.dataset.bookId;
                 }
                 bookFormModal.classList.add('active');
@@ -3481,9 +3401,9 @@
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <title>墨韵·文房 导出的文档</title>
-            <link rel="stylesheet" href="https://cdn.bootcdn.net/ajax/libs/KaTeX/0.16.9/katex.min.css">
-            <script src="https://cdn.bootcdn.net/ajax/libs/KaTeX/0.16.9/katex.min.js"><\/script>
-            <script src="https://cdn.bootcdn.net/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"><\/script>
+            <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+            <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"><\/script>
+            <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"><\/script>
             <script src="https://cdn.jsdelivr.net/npm/mermaid@10.6.1/dist/mermaid.min.js"><\/script>
             <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css">
             <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"><\/script>
@@ -3509,7 +3429,7 @@
                     });
                 }
                 mermaid.run({ nodes: document.querySelectorAll('.mermaid') });
-                document.querySelectorAll('pre code').forEach(block => hljs.highlightElement(block));
+                // 代码块在导出时已由 hljs 高亮，无需重复高亮
             <\/script>
         </body>
         </html>`;
@@ -3617,10 +3537,10 @@
                 }
             });
 
-            checkLoginStatus();
-
-            console.log('🖋️ 墨韵·文房 已启动，支持云墨宝 + 书库 + 阅读模式');
-            console.log('🔐 登录状态:', currentUser ? '已登录' : '未登录');
+            checkLoginStatus().then(() => {
+                console.log('🖋️ 墨韵·文房 已启动，支持云墨宝 + 书库 + 阅读模式');
+                console.log('🔐 登录状态:', currentUser ? '已登录' : '未登录');
+            });
 
         })();
     </script>
